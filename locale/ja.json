@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "モデル別指示ファイル",
+    "description": "各エージェントの現在モデルに合わせて、モデル専用のファイル(~/.dsh/models/<provider>__<model>.md)を共通の AGENTS.md 指示に繋げます。ないファイルは空で自動生成され、model_agents ツールで一括生成もできます。"
+  }
+}

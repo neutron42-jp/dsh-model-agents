@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Per-model instruction files",
+    "description": "Appends a model-specific file (~/.dsh/models/<provider>__<model>.md) to the common AGENTS.md instructions for each agent's current model; missing files are created empty, and the model_agents tool can create them in bulk."
+  }
+}

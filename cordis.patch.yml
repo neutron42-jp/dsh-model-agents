@@ -1,0 +1,12 @@
+# Per-model instruction files: for each agent's provider/model route, the
+# file `models/<provider>__<model>.md` inside the DSH home (~/.dsh/models/),
+# in the same directory as the user-global AGENTS.md, is appended to the
+# common AGENTS.md instructions. Missing files are created empty on first
+# use. Override `modelsDir` with an absolute path to store them elsewhere.
+- insert:
+    - id: model-agents
+      name: 'dsh-model-agents'
+      config:
+        modelsDir: models
+        autoCreate: true
+        maxBytes: 65536

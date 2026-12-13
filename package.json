@@ -1,0 +1,16 @@
+{
+  "name": "dsh-model-agents",
+  "version": "1.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Per-model instruction files for DeepSeek Harness: appends ~/.dsh/models/<provider>__<model>.md to the common AGENTS.md instructions for each agent's current model.",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "README.md", "README.ja.md", "LICENSE", "cordis.patch.yml", "locale/*.json", "icon.svg"],
+  "keywords": ["dsh", "deepseek-harness", "agents.md", "plugin"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
