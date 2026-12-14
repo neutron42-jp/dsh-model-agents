@@ -16,11 +16,11 @@ For each agent's current `provider/model` route, one extra instruction file is r
 - A missing file is created empty (0 bytes) the first time a session uses
   that model (`autoCreate: false` disables this). Existing files are never
   truncated or overwritten — you write and edit them yourself.
-- The file body is prepended verbatim to the top of the AGENTS.md baseline
-  text — inside the baseline's own frame, before the first instruction
-  file, with no heading or framing of its own. This applies whenever the
-  baseline is (re)built (a new session, or a working-directory change).
-  Content is capped by `maxBytes` (default 65536).
+- The file is added to the AGENTS.md baseline as one more instruction
+  file at the head of the chain — the standard `Instructions from:` header
+  plus the verbatim body, uncapped — exactly like a workspace AGENTS.md.
+  This applies whenever the baseline is (re)built (a new session, or a
+  working-directory change).
 
 ## Bulk creation tool: `model_agents`
 
@@ -47,7 +47,6 @@ target). The bundle is dependency-free (Node.js built-ins only).
   config:
     modelsDir: models      # relative to ~/.dsh; absolute paths allowed
     autoCreate: true
-    maxBytes: 65536
 ```
 
 ## Limitations

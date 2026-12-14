@@ -9,4 +9,3 @@
       config:
         modelsDir: models
         autoCreate: true
-        maxBytes: 65536

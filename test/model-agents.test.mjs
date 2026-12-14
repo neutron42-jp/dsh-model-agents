@@ -2,7 +2,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { apply, resolveModelsDir, canonicalModelFile, parseRoute, prependModelBody } from '../index.js';
+import { apply, resolveModelsDir, canonicalModelFile, parseRoute, insertModelSection } from '../index.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'model-agents-test-'));
 const dshHome = path.join(tmp, '.dsh');
@@ -23,12 +23,12 @@ assert.equal(
 assert.deepEqual(parseRoute('meta/muse-ember-1.1'), { provider: 'meta', model: 'muse-ember-1.1' });
 assert.deepEqual(parseRoute('bare'), { provider: undefined, model: 'bare' });
 
-// --- prependModelBody: raw body at the head of the first file section ---
+// --- insertModelSection: one standard file section added at chain head ---
 const BASELINE_TEXT = '<system-reminder>\nINTRO\n\nInstructions from: ~/.dsh/AGENTS.md\n\nCOMMON\n</system-reminder>';
 assert.equal(
-  prependModelBody(BASELINE_TEXT, 'MODEL BODY'),
-  '<system-reminder>\nINTRO\n\nMODEL BODY\n\nInstructions from: ~/.dsh/AGENTS.md\n\nCOMMON\n</system-reminder>');
-assert.equal(prependModelBody('no marker here', 'BODY'), 'BODY\n\nno marker here');
+  insertModelSection(BASELINE_TEXT, '~/.dsh/models/x.md', 'MODEL BODY'),
+  '<system-reminder>\nINTRO\n\nInstructions from: ~/.dsh/models/x.md\n\nMODEL BODY\n\nInstructions from: ~/.dsh/AGENTS.md\n\nCOMMON\n</system-reminder>');
+assert.equal(insertModelSection('no marker here', 'P', 'BODY'), 'Instructions from: P\n\nBODY\n\nno marker here');
 
 // --- fake cordis ctx capturing the pre-step listener and the tool ---
 const BASELINE = () => ({
@@ -58,12 +58,12 @@ function makeHarness(config) {
   assert.equal(captured.tool.name, 'model_agents');
 
   const agent = { model: { current: () => ({ provider: 'meta', model: 'muse-ember-1.1' }) } };
-  const runStep = async ({ selection, claimed = [], withBaseline = true, kind = 'enter' } = {}) => {
+  const runStep = async ({ selection, withBaseline = true, kind = 'enter' } = {}) => {
     const decision = {
       kind,
-      messages: [...claimed, ...(withBaseline ? [BASELINE()] : [])],
+      messages: [...(withBaseline ? [BASELINE()] : [])],
     };
-    const payload = { agent, messages: claimed, step: 1, signal: new AbortController().signal, modelSelection: selection };
+    const payload = { agent, messages: [], step: 1, signal: new AbortController().signal, modelSelection: selection };
     const result = await captured.listener(payload, async () => decision);
     const baseline = result.messages.find((m) => m.source?.kind === 'agent-instructions');
     return { result, baselineText: baseline?.content?.[0]?.text };
@@ -76,10 +76,18 @@ const execFor = (provider, model) => ({
   agent: { model: { current: () => ({ provider, model }) } },
 });
 
+// Section order helper: model section header must precede the AGENTS.md header.
+const sectionOrder = (text, modelHeader) => {
+  const m = text.indexOf(modelHeader);
+  const a = text.indexOf('Instructions from: ~/.dsh/AGENTS.md');
+  return m >= 0 && a >= 0 && m < a;
+};
+
 const { captured, runStep } = makeHarness({ modelsDir, dshHome });
 const tool = captured.tool;
 const sel = { provider: 'meta', model: 'muse-ember-1.1' };
 const canonical = path.join(modelsDir, 'meta__muse-ember-1.1.md');
+const modelHeader = `Instructions from: ${canonical}`;
 
 // 1. Missing file: auto-created empty, baseline unchanged
 let out = await runStep({ selection: sel });
@@ -87,26 +95,28 @@ assert.equal(out.baselineText, BASELINE_TEXT, 'no change for empty file');
 assert.ok(fs.existsSync(canonical), 'auto-created canonical');
 assert.equal(fs.statSync(canonical).size, 0, 'created empty');
 
-// 2. Content present: body prepended raw at the head, nothing else added
+// 2. Content present: added as a standard file section at chain head, body verbatim
 fs.writeFileSync(canonical, '# Model notes\nBe terse.\n');
 out = await runStep({ selection: sel });
 assert.equal(out.result.messages.length, 1, 'no extra message');
-assert.equal(
-  out.baselineText,
-  '<system-reminder>\nINTRO\n\n# Model notes\nBe terse.\n\nInstructions from: ~/.dsh/AGENTS.md\n\nCOMMON\n</system-reminder>');
-assert.equal(out.baselineText.split('Instructions from:').length - 1, 1, 'no extra header');
+assert.ok(out.baselineText.includes(`${modelHeader}\n\n# Model notes\nBe terse.\n`), 'verbatim body under standard header');
+assert.ok(sectionOrder(out.baselineText, modelHeader), 'model section is first');
+assert.equal(out.baselineText.split('Instructions from:').length - 1, 2, 'one section per file');
+assert.ok(out.baselineText.startsWith('<system-reminder>\nINTRO\n\n'), 'baseline frame untouched');
 
 // 3. Baseline rebuilt (new session / cwd change): applied again from the file
 fs.writeFileSync(canonical, 'edited body\n');
 out = await runStep({ selection: sel });
-assert.ok(out.baselineText.includes('edited body\n\nInstructions from:'));
+assert.ok(out.baselineText.includes('edited body'));
+assert.ok(sectionOrder(out.baselineText, modelHeader));
 
-// 4. Model switch: the new route's body is prepended
+// 4. Model switch: the new route's file is added
 const riverFile = path.join(modelsDir, 'river__deepseek-ai__DeepSeek-V4.1-Flash.md');
 fs.mkdirSync(modelsDir, { recursive: true });
 fs.writeFileSync(riverFile, 'river notes\n');
 out = await runStep({ selection: { provider: 'river', model: 'deepseek-ai/DeepSeek-V4.1-Flash' } });
-assert.ok(out.baselineText.includes('river notes\n\nInstructions from:'));
+assert.ok(out.baselineText.includes('river notes'));
+assert.ok(sectionOrder(out.baselineText, `Instructions from: ${riverFile}`));
 
 // 5. No baseline in this batch: nothing modified, nothing added
 out = await runStep({ selection: sel, withBaseline: false });
@@ -122,7 +132,8 @@ const fbDir = path.join(tmp, 'fb'); fs.mkdirSync(fbDir, { recursive: true });
 fs.writeFileSync(path.join(fbDir, 'shared-model.md'), 'plain fallback\n');
 const fb = makeHarness({ modelsDir: fbDir, dshHome });
 out = await fb.runStep({ selection: { provider: 'any', model: 'shared-model' } });
-assert.ok(out.baselineText.includes('plain fallback\n\nInstructions from:'));
+assert.ok(out.baselineText.includes('plain fallback'));
+assert.ok(sectionOrder(out.baselineText, `Instructions from: ${path.join(fbDir, 'shared-model.md')}`));
 assert.ok(!fs.existsSync(path.join(fbDir, 'any__shared-model.md')), 'fallback not shadowed by empty canonical');
 
 // 8. autoCreate=false: missing stays missing, baseline unchanged
@@ -131,12 +142,12 @@ out = await noCreate.runStep({ selection: { provider: 'nope', model: 'ghost' } }
 assert.equal(out.baselineText, BASELINE_TEXT);
 assert.ok(!fs.existsSync(path.join(fbDir, 'nope__ghost.md')));
 
-// 9. Truncation note travels with the body when capped
-fs.writeFileSync(canonical, `${'x'.repeat(100)}\n`);
-const tiny = makeHarness({ modelsDir, dshHome, maxBytes: 20 });
-out = await tiny.runStep({ selection: sel });
-assert.match(out.baselineText, /truncated at 20 bytes/);
-assert.ok(out.baselineText.indexOf('truncated at 20 bytes') < out.baselineText.indexOf('Instructions from:'));
+// 9. No truncation: a large body is included in full
+const bigBody = `${'x'.repeat(70000)}\n`;
+fs.writeFileSync(canonical, bigBody);
+out = await runStep({ selection: sel });
+assert.ok(out.baselineText.includes(bigBody), 'full body included');
+assert.ok(!out.baselineText.includes('truncated'), 'no truncation note');
 
 // 10. Tool: ensure_all bulk-creates remaining, never truncates existing
 fs.writeFileSync(riverFile, 'keep me\n');
@@ -144,7 +155,7 @@ let toolOut = await tool.execute({ action: 'ensure_all' }, execFor('meta', 'muse
 assert.equal(toolOut.createdTotal, 1, JSON.stringify(toolOut));
 assert.equal(toolOut.created[0].route, 'meta/muse-spark-1.1');
 assert.equal(fs.readFileSync(riverFile, 'utf8'), 'keep me\n', 'never truncated');
-assert.equal(fs.readFileSync(canonical, 'utf8'), `${'x'.repeat(100)}\n`, 'existing content untouched');
+assert.equal(fs.readFileSync(canonical, 'utf8'), bigBody, 'existing content untouched');
 
 // 11. Tool: ensure_models + status
 toolOut = await tool.execute({ action: 'ensure_models', models: ['opencode-go/deepseek-v4.1-flash', 'plain-tool-model'] }, execFor('meta', 'x'));

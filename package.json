@@ -1,6 +1,6 @@
 {
   "name": "dsh-model-agents",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "type": "module",
   "description": "Per-model instruction files for DeepSeek Harness: appends ~/.dsh/models/<provider>__<model>.md to the common AGENTS.md instructions for each agent's current model.",
