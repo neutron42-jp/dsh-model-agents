@@ -16,13 +16,11 @@ For each agent's current `provider/model` route, one extra instruction file is r
 - A missing file is created empty (0 bytes) the first time a session uses
   that model (`autoCreate: false` disables this). Existing files are never
   truncated or overwritten — you write and edit them yourself.
-- The file text is injected in exactly the same format as an AGENTS.md
-  file (a durable `<system-reminder>` instructions message with the standard
-  intro and an `Instructions from:` header), immediately before the
-  AGENTS.md baseline — at the top of the instruction chain. It is injected
-  once per route and content; editing the file or switching the model
-  injects a fresh copy on a later step, like an AGENTS.md refresh. Content
-  is capped by `maxBytes` (default 65536).
+- The file body is prepended verbatim to the top of the AGENTS.md baseline
+  text — inside the baseline's own frame, before the first instruction
+  file, with no heading or framing of its own. This applies whenever the
+  baseline is (re)built (a new session, or a working-directory change).
+  Content is capped by `maxBytes` (default 65536).
 
 ## Bulk creation tool: `model_agents`
 

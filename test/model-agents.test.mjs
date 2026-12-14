@@ -2,7 +2,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { apply, resolveModelsDir, canonicalModelFile, parseRoute } from '../index.js';
+import { apply, resolveModelsDir, canonicalModelFile, parseRoute, prependModelBody } from '../index.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'model-agents-test-'));
 const dshHome = path.join(tmp, '.dsh');
@@ -23,7 +23,21 @@ assert.equal(
 assert.deepEqual(parseRoute('meta/muse-ember-1.1'), { provider: 'meta', model: 'muse-ember-1.1' });
 assert.deepEqual(parseRoute('bare'), { provider: undefined, model: 'bare' });
 
+// --- prependModelBody: raw body at the head of the first file section ---
+const BASELINE_TEXT = '<system-reminder>\nINTRO\n\nInstructions from: ~/.dsh/AGENTS.md\n\nCOMMON\n</system-reminder>';
+assert.equal(
+  prependModelBody(BASELINE_TEXT, 'MODEL BODY'),
+  '<system-reminder>\nINTRO\n\nMODEL BODY\n\nInstructions from: ~/.dsh/AGENTS.md\n\nCOMMON\n</system-reminder>');
+assert.equal(prependModelBody('no marker here', 'BODY'), 'BODY\n\nno marker here');
+
 // --- fake cordis ctx capturing the pre-step listener and the tool ---
+const BASELINE = () => ({
+  id: 'baseline',
+  role: 'user',
+  content: [{ type: 'text', text: BASELINE_TEXT }],
+  source: { kind: 'agent-instructions', form: 'instructions', baseline: true },
+});
+
 function makeHarness(config) {
   const captured = {};
   const fakeLlm = {
@@ -44,18 +58,15 @@ function makeHarness(config) {
   assert.equal(captured.tool.name, 'model_agents');
 
   const agent = { model: { current: () => ({ provider: 'meta', model: 'muse-ember-1.1' }) } };
-  const runStep = async ({ selection, claimed = [], withBaseline = true, kind = 'enter', step = 1 } = {}) => {
+  const runStep = async ({ selection, claimed = [], withBaseline = true, kind = 'enter' } = {}) => {
     const decision = {
       kind,
-      messages: [
-        ...claimed,
-        ...(withBaseline && kind === 'enter'
-          ? [{ id: 'baseline', role: 'user', content: [], source: { kind: 'agent-instructions', form: 'instructions', baseline: true } }]
-          : []),
-      ],
+      messages: [...claimed, ...(withBaseline ? [BASELINE()] : [])],
     };
-    const payload = { agent, messages: claimed, step, signal: new AbortController().signal, modelSelection: selection };
-    return captured.listener(payload, async () => decision);
+    const payload = { agent, messages: claimed, step: 1, signal: new AbortController().signal, modelSelection: selection };
+    const result = await captured.listener(payload, async () => decision);
+    const baseline = result.messages.find((m) => m.source?.kind === 'agent-instructions');
+    return { result, baselineText: baseline?.content?.[0]?.text };
   };
   return { captured, agent, runStep };
 }
@@ -65,90 +76,83 @@ const execFor = (provider, model) => ({
   agent: { model: { current: () => ({ provider, model }) } },
 });
 
-const { captured: _c, runStep } = makeHarness({ modelsDir, dshHome });
-const tool = _c.tool;
+const { captured, runStep } = makeHarness({ modelsDir, dshHome });
+const tool = captured.tool;
 const sel = { provider: 'meta', model: 'muse-ember-1.1' };
-const claimedUser = { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } };
 const canonical = path.join(modelsDir, 'meta__muse-ember-1.1.md');
 
-// 1. Missing file: auto-created empty, nothing injected
-let decision = await runStep({ selection: sel, claimed: [claimedUser] });
-assert.equal(decision.messages.length, 2, 'no injection for empty file');
+// 1. Missing file: auto-created empty, baseline unchanged
+let out = await runStep({ selection: sel });
+assert.equal(out.baselineText, BASELINE_TEXT, 'no change for empty file');
 assert.ok(fs.existsSync(canonical), 'auto-created canonical');
 assert.equal(fs.statSync(canonical).size, 0, 'created empty');
 
-// 2. Content present: injected in exact AGENTS.md format, before the baseline
+// 2. Content present: body prepended raw at the head, nothing else added
 fs.writeFileSync(canonical, '# Model notes\nBe terse.\n');
-decision = await runStep({ selection: sel, claimed: [claimedUser] });
-assert.equal(decision.messages.length, 3, 'one message injected');
-const injected = decision.messages[1];
-assert.equal(decision.messages[2].source.kind, 'agent-instructions', 'injected before baseline');
-assert.equal(injected.role, 'user');
-assert.deepEqual(injected.source, { kind: 'model-agents', form: 'instructions' });
-const text = injected.content[0].text;
-assert.ok(text.startsWith('<system-reminder>\nThe following workspace instructions may be relevant to your work.'), text.slice(0, 80));
-assert.ok(text.includes(`Instructions from: ${canonical}`), 'display path header');
-assert.ok(text.includes('# Model notes\nBe terse.'));
-assert.ok(text.endsWith('</system-reminder>'));
+out = await runStep({ selection: sel });
+assert.equal(out.result.messages.length, 1, 'no extra message');
+assert.equal(
+  out.baselineText,
+  '<system-reminder>\nINTRO\n\n# Model notes\nBe terse.\n\nInstructions from: ~/.dsh/AGENTS.md\n\nCOMMON\n</system-reminder>');
+assert.equal(out.baselineText.split('Instructions from:').length - 1, 1, 'no extra header');
 
-// 3. Unchanged digest: not injected again
-decision = await runStep({ selection: sel, claimed: [claimedUser] });
-assert.equal(decision.messages.length, 2, 'no re-injection when unchanged');
+// 3. Baseline rebuilt (new session / cwd change): applied again from the file
+fs.writeFileSync(canonical, 'edited body\n');
+out = await runStep({ selection: sel });
+assert.ok(out.baselineText.includes('edited body\n\nInstructions from:'));
 
-// 4. File edited: injected again with new content
-fs.writeFileSync(canonical, '# Model notes\nBe verbose.\n');
-decision = await runStep({ selection: sel, claimed: [claimedUser] });
-assert.equal(decision.messages.length, 3, 're-injected after edit');
-assert.ok(decision.messages[1].content[0].text.includes('Be verbose.'));
-
-// 5. Model switch: the new route's file is injected
+// 4. Model switch: the new route's body is prepended
 const riverFile = path.join(modelsDir, 'river__deepseek-ai__DeepSeek-V4.1-Flash.md');
 fs.mkdirSync(modelsDir, { recursive: true });
 fs.writeFileSync(riverFile, 'river notes\n');
-decision = await runStep({ selection: { provider: 'river', model: 'deepseek-ai/DeepSeek-V4.1-Flash' }, claimed: [claimedUser] });
-assert.equal(decision.messages.length, 3, 'model switch injects new route');
-assert.ok(decision.messages[1].content[0].text.includes('river notes'));
+out = await runStep({ selection: { provider: 'river', model: 'deepseek-ai/DeepSeek-V4.1-Flash' } });
+assert.ok(out.baselineText.includes('river notes\n\nInstructions from:'));
 
-// 6. Reject decision is untouched
-decision = await runStep({ selection: sel, claimed: [], kind: 'reject' });
-assert.equal(decision.kind, 'reject');
-assert.equal(decision.messages.length, 0);
+// 5. No baseline in this batch: nothing modified, nothing added
+out = await runStep({ selection: sel, withBaseline: false });
+assert.equal(out.result.messages.length, 0);
+
+// 6. Reject decision untouched
+out = await runStep({ selection: sel, kind: 'reject' });
+assert.equal(out.result.kind, 'reject');
+assert.equal(out.baselineText, BASELINE_TEXT);
 
 // 7. Fallback: plain <model>.md used when canonical absent; no shadowing empty created
 const fbDir = path.join(tmp, 'fb'); fs.mkdirSync(fbDir, { recursive: true });
 fs.writeFileSync(path.join(fbDir, 'shared-model.md'), 'plain fallback\n');
 const fb = makeHarness({ modelsDir: fbDir, dshHome });
-decision = await fb.runStep({ selection: { provider: 'any', model: 'shared-model' }, claimed: [claimedUser] });
-assert.ok(decision.messages[1].content[0].text.includes('plain fallback'));
+out = await fb.runStep({ selection: { provider: 'any', model: 'shared-model' } });
+assert.ok(out.baselineText.includes('plain fallback\n\nInstructions from:'));
 assert.ok(!fs.existsSync(path.join(fbDir, 'any__shared-model.md')), 'fallback not shadowed by empty canonical');
 
-// 8. autoCreate=false: missing stays missing, nothing injected
+// 8. autoCreate=false: missing stays missing, baseline unchanged
 const noCreate = makeHarness({ modelsDir: fbDir, dshHome, autoCreate: false });
-decision = await noCreate.runStep({ selection: { provider: 'nope', model: 'ghost' }, claimed: [claimedUser] });
-assert.equal(decision.messages.length, 2);
+out = await noCreate.runStep({ selection: { provider: 'nope', model: 'ghost' } });
+assert.equal(out.baselineText, BASELINE_TEXT);
 assert.ok(!fs.existsSync(path.join(fbDir, 'nope__ghost.md')));
 
-// 9. Truncation inside the frame with small maxBytes
+// 9. Truncation note travels with the body when capped
+fs.writeFileSync(canonical, `${'x'.repeat(100)}\n`);
 const tiny = makeHarness({ modelsDir, dshHome, maxBytes: 20 });
-decision = await tiny.runStep({ selection: sel, claimed: [claimedUser] });
-assert.match(decision.messages[1].content[0].text, /truncated at 20 bytes/);
-assert.ok(decision.messages[1].content[0].text.endsWith('</system-reminder>'));
+out = await tiny.runStep({ selection: sel });
+assert.match(out.baselineText, /truncated at 20 bytes/);
+assert.ok(out.baselineText.indexOf('truncated at 20 bytes') < out.baselineText.indexOf('Instructions from:'));
 
 // 10. Tool: ensure_all bulk-creates remaining, never truncates existing
 fs.writeFileSync(riverFile, 'keep me\n');
-let out = await tool.execute({ action: 'ensure_all' }, execFor('meta', 'muse-ember-1.1'));
-assert.equal(out.createdTotal, 1, JSON.stringify(out));
-assert.equal(out.created[0].route, 'meta/muse-spark-1.1');
+let toolOut = await tool.execute({ action: 'ensure_all' }, execFor('meta', 'muse-ember-1.1'));
+assert.equal(toolOut.createdTotal, 1, JSON.stringify(toolOut));
+assert.equal(toolOut.created[0].route, 'meta/muse-spark-1.1');
 assert.equal(fs.readFileSync(riverFile, 'utf8'), 'keep me\n', 'never truncated');
-assert.equal(fs.readFileSync(canonical, 'utf8'), '# Model notes\nBe verbose.\n', 'existing content untouched');
+assert.equal(fs.readFileSync(canonical, 'utf8'), `${'x'.repeat(100)}\n`, 'existing content untouched');
 
 // 11. Tool: ensure_models + status
-out = await tool.execute({ action: 'ensure_models', models: ['opencode-go/deepseek-v4.1-flash', 'plain-tool-model'] }, execFor('meta', 'x'));
-assert.equal(out.createdTotal, 2, JSON.stringify(out));
+toolOut = await tool.execute({ action: 'ensure_models', models: ['opencode-go/deepseek-v4.1-flash', 'plain-tool-model'] }, execFor('meta', 'x'));
+assert.equal(toolOut.createdTotal, 2, JSON.stringify(toolOut));
 assert.ok(fs.existsSync(path.join(modelsDir, 'opencode-go__deepseek-v4.1-flash.md')));
 assert.ok(fs.existsSync(path.join(modelsDir, 'plain-tool-model.md')));
-out = await tool.execute({ action: 'status' }, execFor('meta', 'muse-ember-1.1'));
-assert.ok(out.files.includes('meta__muse-ember-1.1.md'), JSON.stringify(out.files));
-assert.equal(out.current.route, 'meta/muse-ember-1.1');
+toolOut = await tool.execute({ action: 'status' }, execFor('meta', 'muse-ember-1.1'));
+assert.ok(toolOut.files.includes('meta__muse-ember-1.1.md'), JSON.stringify(toolOut.files));
+assert.equal(toolOut.current.route, 'meta/muse-ember-1.1');
 
 console.log('ALL PASS');
