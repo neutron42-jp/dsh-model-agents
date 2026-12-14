@@ -59,9 +59,8 @@ assert.equal(fs.statSync(canonical).size, 0, 'created empty');
 // 2. Content now loaded and framed
 fs.writeFileSync(canonical, '# Model notes\nBe terse.\n');
 text = section.text({ modelSelection: sel });
-assert.match(text, /Model-specific instructions \(model: meta\/muse-ember-1\.1\)/);
-assert.match(text, /Be terse\./);
-assert.match(text, /Instructions from: .*meta__muse-ember-1\.1\.md/);
+assert.equal(text, '# Model notes\nBe terse.', 'raw body, no heading/framing');
+assert.ok(!text.includes('Instructions from:'), 'no source heading');
 
 // 3. Model switch via agent fallback (no modelSelection): other route -> auto-created, empty
 const riverSel = { provider: 'river', model: 'deepseek-ai/DeepSeek-V4.1-Flash' };

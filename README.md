@@ -16,8 +16,8 @@ For each agent's current `provider/model` route, one extra instruction file is r
 - A missing file is created empty (0 bytes) the first time a session uses
   that model (`autoCreate: false` disables this). Existing files are never
   truncated or overwritten — you write and edit them yourself.
-- The file text is contributed as the last system-prompt section, framed
-  with its source path, and re-read when it changes. Switching the model
+- The file text is contributed raw — no heading, no framing — ahead of the
+  AGENTS.md instructions, and re-read when it changes. Switching the model
   mid-session switches the file at the next step. Content is capped by
   `maxBytes` (default 65536).
 

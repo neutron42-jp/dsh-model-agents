@@ -156,8 +156,10 @@ export function routeFromAssembleContext(context) {
 }
 
 /**
- * Contribute the model file for one route as prompt text.
- * @returns {string} framed instruction text, or '' when the file is empty/missing.
+ * Contribute the model file for one route as raw prompt text, with no
+ * heading or framing — treated exactly like an instruction file, ahead of
+ * the AGENTS.md chain.
+ * @returns {string} the file body (truncation note appended when capped), or '' when empty/missing.
  */
 export function modelFileSectionText(modelsDir, route, { maxBytes = DEFAULT_MAX_BYTES, autoCreate = true, readCache } = {}) {
   if (route === undefined) return '';
@@ -188,14 +190,7 @@ export function modelFileSectionText(modelsDir, route, { maxBytes = DEFAULT_MAX_
   if (trimmed === '') return '';
   const { text, truncated } = truncateUtf8(trimmed, maxBytes);
   const safe = text.replaceAll('</system-reminder>', '<\\/system-reminder>');
-  return [
-    `Model-specific instructions (model: ${routeLabel(route)}). These append to the common AGENTS.md instructions and take precedence over them; they do not override system, developer, or direct user instructions.`,
-    '',
-    `Instructions from: ${found.filePath}`,
-    '',
-    safe,
-    ...(truncated ? [''] : []),
-  ].join('\n');
+  return truncated ? `${safe}\n…(truncated at ${maxBytes} bytes)` : safe;
 }
 
 /** List existing model files (top level and one provider sub-directory level), paths relative to modelsDir. */
@@ -239,7 +234,7 @@ function toolDefinition(modelsDir, getLlm) {
 
   return {
     name: 'model_agents',
-    description: 'Manage per-model instruction files in the models directory (default ~/.dsh/models, next to the user-global AGENTS.md). Each file appends model-specific instructions to the common AGENTS.md for that provider/model route; missing files are also created empty automatically on first use. Existing files are never overwritten. Actions: "status" lists existing files and the calling agent\'s own file; "ensure" creates the file for `model` (or the calling agent\'s current model); "ensure_models" creates files for every entry of `models`; "ensure_all" creates files for every model advertised by the registered LLM providers (optionally only `provider`). Model syntax is "provider/model" or a bare model id; the canonical file name flattens the slash, e.g. meta__muse-ember-1.1.md.',
+    description: 'Manage per-model instruction files in the models directory (default ~/.dsh/models, next to the user-global AGENTS.md). Each file is read raw, ahead of the common AGENTS.md instructions, for its provider/model route; missing files are also created empty automatically on first use. Existing files are never overwritten. Actions: "status" lists existing files and the calling agent\'s own file; "ensure" creates the file for `model` (or the calling agent\'s current model); "ensure_models" creates files for every entry of `models`; "ensure_all" creates files for every model advertised by the registered LLM providers (optionally only `provider`). Model syntax is "provider/model" or a bare model id; the canonical file name flattens the slash, e.g. meta__muse-ember-1.1.md.',
     parameters: {
       type: 'object',
       properties: {
